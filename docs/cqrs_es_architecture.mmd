@@ -1,0 +1,39 @@
+flowchart TB
+    Commands["Клиент: POST /orders, /orders/{id}/pay, /orders/{id}/cancel"]
+
+    subgraph Write["Write Side (сервис orders)"]
+        direction LR
+        Handler["Обработчик команды"]
+        Aggregate["OrderAggregate: rehydration, проверка правил"]
+        Store[("Event Store")]
+        Aggregate <--> Handler
+        Handler <-->|"загрузка событий, новое событие"| Store
+    end
+
+    Kafka[["Kafka: топик orders-events"]]
+
+    subgraph Read["Read Side (сервис orders)"]
+        direction TB
+        Projection["Проекция project()"]
+        Model[("Read-модель")]
+        Query["Обработчик запроса"]
+        Projection --> Model --> Query
+    end
+
+    subgraph Analytics["Сервис analytics"]
+        direction TB
+        Consumer["Подписка на топик"]
+        Stats[("Статистика")]
+        Summary["Обработчик summary"]
+        Consumer --> Stats --> Summary
+    end
+
+    OrdersQuery["Клиент: GET /orders/{id}"]
+    SummaryQuery["Клиент: GET /analytics/summary"]
+
+    Commands --> Handler
+    Handler -->|"публикация события"| Kafka
+    Kafka -->|"группа orders-read-model"| Projection
+    Kafka -->|"группа analytics"| Consumer
+    Query --> OrdersQuery
+    Summary --> SummaryQuery

@@ -1,0 +1,32 @@
+sequenceDiagram
+    autonumber
+    actor C as Клиент
+    participant O as Order Service
+    participant MQ as RabbitMQ (exchange marketplace)
+    participant P as Payment Service
+    participant N as Notification Service
+
+    C->>O: POST /api/orders
+    O->>O: сохранить заказ (PENDING)
+    O-)MQ: OrderCreated [order.created]
+    O-->>C: 201 Created, status PENDING
+    MQ-)P: OrderCreated
+    P->>P: проверка оплаты (totalAmount ≤ 100 000?)
+
+    alt Успешный сценарий
+        P-)MQ: PaymentCompleted [payment.completed]
+        par
+            MQ-)O: PaymentCompleted
+            O->>O: PENDING → CONFIRMED
+        and
+            MQ-)N: PaymentCompleted
+            N->>N: «Отправлено уведомление клиенту»: заказ оплачен
+        end
+    else Сценарий с ошибкой
+        P-)MQ: PaymentFailed [payment.failed]
+        MQ-)O: PaymentFailed
+        O->>O: компенсация: PENDING → CANCELLED
+        O-)MQ: OrderCancelled [order.cancelled]
+        MQ-)N: OrderCancelled
+        N->>N: «Отправлено уведомление клиенту»: заказ отменён
+    end

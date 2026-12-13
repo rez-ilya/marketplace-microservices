@@ -1,0 +1,77 @@
+{
+  "uid": "lr9-orders",
+  "title": "ЛР №9 — заказы",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-5m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Запросы на создание заказа (успешные)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lr9-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lr9-prometheus"
+          },
+          "expr": "sum(rate(http_requests_total{job=\"order\",method=\"POST\",endpoint=\"/orders\",status=\"201\"}[20s]))",
+          "legendFormat": "HTTP 201",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Заказы по состояниям в Analytics",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "lr9-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "lr9-prometheus"
+          },
+          "expr": "lr9_orders_by_status",
+          "legendFormat": "{{status}}",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

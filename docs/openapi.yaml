@@ -1,0 +1,716 @@
+openapi: 3.1.0
+info:
+  title: Marketplace REST API
+  version: 9.0.0
+  description: REST API маркетплейса. Внешний вход через API Gateway.
+servers:
+- url: /
+  description: API Gateway
+tags:
+- name: Auth
+  description: Регистрация и вход пользователей
+- name: Catalog
+  description: Каталог товаров
+- name: Orders
+  description: Заказы пользователей (CQRS и Event Sourcing)
+- name: Analytics
+  description: Статистика по заказам из событий Kafka
+paths:
+  /api/auth/register:
+    post:
+      tags:
+      - Auth
+      summary: Регистрация пользователя
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              email: student@example.com
+              password: secret123
+      responses:
+        '201':
+          description: Пользователь создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+              example:
+                id: b1f6695a-6fd5-49e1-9af0-63b92a1fa93e
+                email: student@example.com
+                role: customer
+        '409':
+          description: Пользователь с таким email уже существует
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Неверный формат email или слишком короткий пароль
+  /api/auth/login:
+    post:
+      tags:
+      - Auth
+      summary: Вход (получение JWT-токена)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: student@example.com
+              password: secret123
+      responses:
+        '200':
+          description: Успешный вход, возвращается JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Token'
+        '401':
+          description: Неверный email или пароль
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                detail: Неверный email или пароль
+        '429':
+          description: Превышен лимит попыток входа
+  /api/auth/me:
+    get:
+      tags:
+      - Auth
+      summary: Данные текущего пользователя (нужен токен)
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Токен валиден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          description: Токен не передан, недействителен или истёк
+  /api/catalog/products:
+    get:
+      tags:
+      - Catalog
+      summary: Список товаров с пагинацией
+      parameters:
+      - name: page
+        in: query
+        description: Номер страницы (с 1)
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: size
+        in: query
+        description: Количество товаров на странице
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 10
+      - name: ids
+        in: query
+        description: Список id через запятую (например 1,5,9). Если указан, пагинация не применяется
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Страница товаров
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductPage'
+        '400':
+          description: Неверный формат параметра ids
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    post:
+      tags:
+      - Catalog
+      summary: Создать товар
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductCreate'
+      responses:
+        '201':
+          description: Товар создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductResponse'
+        '422':
+          description: Ошибка валидации
+        '401':
+          description: Требуется действующий JWT
+        '403':
+          description: Требуется роль admin
+      security:
+      - bearerAuth: []
+  /api/catalog/products/{id}:
+    get:
+      tags:
+      - Catalog
+      summary: Получить товар по ID
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+        example: 1
+      responses:
+        '200':
+          description: Товар найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductResponse'
+        '404':
+          description: Товар не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                detail: Товар не найден
+  /api/orders:
+    get:
+      tags:
+      - Orders
+      summary: Заказы пользователя (из read-модели)
+      description: В позициях заказа возвращаются только productId и quantity
+      responses:
+        '200':
+          description: Список заказов (может быть пустым)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Order'
+        '401':
+          description: Требуется действующий JWT
+      security:
+      - bearerAuth: []
+    post:
+      tags:
+      - Orders
+      summary: Команда создания заказа
+      description: Возвращает OrderCreated. Платёж обрабатывается через RabbitMQ, а заказ после успешного платежа получает
+        статус CONFIRMED.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderCreate'
+            example:
+              items:
+              - productId: 5
+                quantity: 1
+      responses:
+        '201':
+          description: Событие OrderCreated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          description: Товар не найден в каталоге
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Ошибка валидации (пустой список, количество меньше 1)
+        '409':
+          description: Ключ запроса уже использован для другого состава заказа
+        '401':
+          description: Требуется действующий JWT
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: false
+        schema:
+          type: string
+          maxLength: 128
+      security:
+      - bearerAuth: []
+  /api/orders/{orderId}:
+    get:
+      tags:
+      - Orders
+      summary: Заказ по id (из read-модели)
+      description: Read-модель обновляется асинхронно, поэтому сразу после команды ответ может быть устаревшим
+      parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Заказ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '404':
+          description: Заказ не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Требуется действующий JWT
+      security:
+      - bearerAuth: []
+  /api/orders/{orderId}/cancel:
+    post:
+      tags:
+      - Orders
+      summary: Команда отмены
+      description: Отменить нельзя уже отменённый заказ
+      parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Событие OrderCancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '404':
+          description: Заказ не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Нарушено бизнес-правило или конфликт версий, новое событие не создано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Требуется действующий JWT
+      security:
+      - bearerAuth: []
+  /api/orders/{orderId}/events:
+    get:
+      tags:
+      - Orders
+      summary: События заказа из Event Store
+      parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: События заказа в порядке записи
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Event'
+        '404':
+          description: Заказ не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Требуется действующий JWT
+      security:
+      - bearerAuth: []
+  /api/analytics/summary:
+    get:
+      tags:
+      - Analytics
+      summary: Статистика по заказам
+      responses:
+        '200':
+          description: Статистика, агрегированная из событий Kafka
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalyticsSummary'
+        '401':
+          description: Требуется действующий JWT
+      security:
+      - bearerAuth: []
+  /api/orders/check-payment/{orderId}:
+    get:
+      tags:
+      - Orders
+      summary: Проверка оплаты через gRPC и Circuit Breaker (ЛР5)
+      description: 'Orders вызывает метод gRPC `PaymentService.CheckPaymentStatus` через Circuit Breaker
+
+        (3 ошибки подряд → OPEN, через 10 секунд → HALF-OPEN, таймаут вызова 3 секунды).
+
+        Если Payment недоступен или цепь разомкнута, возвращается fallback-ответ со статусом
+
+        `PROCESSING`, а не ошибка.
+
+        '
+      parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema:
+          type: string
+        example: 3f2b6c1e-8a4d-4f7e-9c21-5d0e7a1b2c3d
+      - name: simulate_failure
+        in: query
+        required: false
+        description: Попросить Payment имитировать сбой (ошибка gRPC UNAVAILABLE)
+        schema:
+          type: boolean
+          default: false
+      responses:
+        '200':
+          description: Ответ Payment или fallback
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentCheck'
+              examples:
+                success:
+                  summary: Payment ответил
+                  value:
+                    orderId: 3f2b6c1e-8a4d-4f7e-9c21-5d0e7a1b2c3d
+                    amount: 66280.0
+                    transactionId: 633f022d-7463-4c9d-ad32-d92080721e63
+                    status: SUCCESS
+                    message: Платёж проведён
+                    fallback: false
+                    circuitState: closed
+                fallback:
+                  summary: Цепь разомкнута (fallback)
+                  value:
+                    orderId: 3f2b6c1e-8a4d-4f7e-9c21-5d0e7a1b2c3d
+                    amount: 66280.0
+                    transactionId: fallback-tx
+                    status: PROCESSING
+                    message: Платёжная система временно недоступна. Платёж в обработке.
+                    fallback: true
+                    reason: 'Circuit Breaker OPEN: запрос в Payment не отправлялся'
+                    circuitState: open
+        '404':
+          description: Заказ не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Требуется действующий JWT
+      security:
+      - bearerAuth: []
+  /api/analytics/orders/{orderId}:
+    get:
+      tags:
+      - Analytics
+      summary: Статус заказа в проекции Analytics
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Заказ обработан Analytics
+        '404':
+          description: Заказ ещё не обработан
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    RegisterRequest:
+      type: object
+      required:
+      - email
+      - password
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 6
+          maxLength: 72
+    LoginRequest:
+      type: object
+      required:
+      - email
+      - password
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        role:
+          type: string
+          enum:
+          - customer
+          - admin
+    Token:
+      type: object
+      properties:
+        access_token:
+          type: string
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        token_type:
+          type: string
+          example: bearer
+    Product:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 1
+        name:
+          type: string
+          example: Ноутбук Lenovo IdeaPad 5
+        description:
+          type: string
+        price:
+          type: number
+          example: 64990
+        category:
+          type: string
+          example: electronics
+        quantity:
+          type: integer
+          description: Остаток на складе
+    ProductCreate:
+      type: object
+      required:
+      - name
+      - price
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          type: number
+          exclusiveMinimum: 0
+        category:
+          type: string
+        quantity:
+          type: integer
+          minimum: 0
+    ProductResponse:
+      type: object
+      properties:
+        instance_id:
+          type: string
+          description: Какой инстанс Catalog обработал запрос
+          example: catalog-1
+        product:
+          $ref: '#/components/schemas/Product'
+    ProductPage:
+      type: object
+      properties:
+        instance_id:
+          type: string
+          example: catalog-2
+        page:
+          type: integer
+        size:
+          type: integer
+        total:
+          type: integer
+          description: Всего товаров
+        products:
+          type: array
+          items:
+            $ref: '#/components/schemas/Product'
+    Order:
+      type: object
+      properties:
+        id:
+          type: string
+          example: 3f2b6c1e-8a4d-4f7e-9c21-5d0e7a1b2c3d
+        userId:
+          type: string
+        status:
+          type: string
+          enum:
+          - CREATED
+          - CONFIRMED
+          - CANCELLED
+        totalAmount:
+          type: number
+          example: 990.0
+        createdAt:
+          type: string
+          example: '2026-10-01T09:30:00.000'
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              productId:
+                type: integer
+              quantity:
+                type: integer
+        paidAt:
+          type:
+          - string
+          - 'null'
+        cancelledAt:
+          type:
+          - string
+          - 'null'
+        cancelReason:
+          type:
+          - string
+          - 'null'
+        version:
+          type: integer
+          description: Версия последнего учтённого события
+        updatedAt:
+          type: string
+        transactionId:
+          type: string
+          format: uuid
+    Event:
+      type: object
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+        eventType:
+          type: string
+          enum:
+          - OrderCreated
+          - OrderPaid
+          - OrderCancelled
+        payload:
+          type: object
+          description: Данные события, зависят от eventType
+        timestamp:
+          type: string
+          example: '2026-10-01T09:30:00.000'
+        version:
+          type: integer
+          description: Номер события в истории заказа, начиная с 1
+    AnalyticsSummary:
+      type: object
+      properties:
+        totalOrders:
+          type: integer
+        ordersByStatus:
+          type: object
+          properties:
+            CREATED:
+              type: integer
+            CANCELLED:
+              type: integer
+            CONFIRMED:
+              type: integer
+        totalAmount:
+          type: number
+          description: Сумма всех заказов
+        paidAmount:
+          type: number
+          description: Сумма подтверждённых заказов
+        averageAmount:
+          type: number
+          description: Средняя сумма заказа
+        eventsProcessed:
+          type: integer
+          description: Сколько событий учтено
+    OrderCreate:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required:
+            - productId
+            - quantity
+            properties:
+              productId:
+                type: integer
+              quantity:
+                type: integer
+                minimum: 1
+    PaymentCheck:
+      type: object
+      properties:
+        orderId:
+          type: string
+        amount:
+          type: number
+        transactionId:
+          type: string
+          description: id транзакции от Payment или fallback-tx
+        status:
+          type: string
+          enum:
+          - SUCCESS
+          - FAILED
+          - PROCESSING
+        message:
+          type: string
+        fallback:
+          type: boolean
+          description: true - ответ сформирован fallback-функцией, Payment не ответил
+        reason:
+          type: string
+          description: Причина fallback (только при fallback = true)
+        circuitState:
+          type: string
+          enum:
+          - closed
+          - open
+          - half-open
+    Error:
+      type: object
+      properties:
+        detail:
+          type: string

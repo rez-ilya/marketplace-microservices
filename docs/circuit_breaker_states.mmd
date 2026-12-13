@@ -1,0 +1,9 @@
+stateDiagram-v2
+    state "HALF-OPEN" as HALF_OPEN
+    [*] --> CLOSED
+    CLOSED --> CLOSED: успех, счётчик ошибок = 0
+    CLOSED --> OPEN: 3 ошибки подряд (fail_max = 3)
+    OPEN --> OPEN: запрос → fallback, Payment не вызывается
+    OPEN --> HALF_OPEN: прошло 10 с (reset_timeout)
+    HALF_OPEN --> CLOSED: пробный запрос успешен
+    HALF_OPEN --> OPEN: пробный запрос с ошибкой

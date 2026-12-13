@@ -1,0 +1,520 @@
+services:
+  consul:
+    image: hashicorp/consul:1.19
+    container_name: consul
+    command: agent -dev -client=0.0.0.0
+    networks:
+    - backend
+    ports:
+    - 127.0.0.1:8500:8500
+    healthcheck:
+      test:
+      - CMD
+      - consul
+      - members
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: rabbitmq
+    networks:
+    - backend
+    volumes:
+    - rabbitmq-data:/var/lib/rabbitmq
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+    ports:
+    - 127.0.0.1:15672:15672
+    healthcheck:
+      test:
+      - CMD
+      - rabbitmq-diagnostics
+      - -q
+      - check_port_connectivity
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  kafka:
+    image: apache/kafka:3.9.0
+    container_name: kafka
+    networks:
+    - backend
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test:
+      - CMD
+      - /opt/kafka/bin/kafka-topics.sh
+      - --bootstrap-server
+      - localhost:9092
+      - --list
+      interval: 10s
+      timeout: 10s
+      retries: 10
+  kafka-init:
+    image: apache/kafka:3.9.0
+    container_name: kafka-init
+    networks:
+    - backend
+    command:
+    - /opt/kafka/bin/kafka-topics.sh
+    - --bootstrap-server
+    - kafka:9092
+    - --create
+    - --if-not-exists
+    - --topic
+    - orders-events
+    - --partitions
+    - '1'
+    - --replication-factor
+    - '1'
+    depends_on:
+      kafka:
+        condition: service_healthy
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: kafka-ui
+    networks:
+    - backend
+    environment:
+      KAFKA_CLUSTERS_0_NAME: marketplace
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    ports:
+    - 127.0.0.1:8090:8080
+    depends_on:
+      kafka:
+        condition: service_healthy
+  auth:
+    build:
+      context: ./auth_service
+      additional_contexts:
+        shared: ./shared
+    container_name: auth
+    networks:
+    - backend
+    environment:
+      PORT: '8001'
+      AUTH_SECRET: ${AUTH_SECRET}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      APP_LOG_DIR: /var/log/lr9
+    depends_on:
+      consul:
+        condition: service_healthy
+      jaeger: &id001
+        condition: service_started
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8001/health')
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+    - app-logs:/var/log/lr9
+  catalog-1:
+    build:
+      context: ./catalog_service
+      additional_contexts:
+        shared: ./shared
+    container_name: catalog-1
+    networks:
+    - backend
+    environment:
+      INSTANCE_NAME: catalog-1
+      PORT: '8002'
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      APP_LOG_DIR: /var/log/lr9
+    depends_on:
+      consul:
+        condition: service_healthy
+      postgres: &id002
+        condition: service_healthy
+      jaeger: *id001
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8002/health')
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+    - app-logs:/var/log/lr9
+  catalog-2:
+    build:
+      context: ./catalog_service
+      additional_contexts:
+        shared: ./shared
+    container_name: catalog-2
+    networks:
+    - backend
+    environment:
+      INSTANCE_NAME: catalog-2
+      PORT: '8003'
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      APP_LOG_DIR: /var/log/lr9
+    depends_on:
+      consul:
+        condition: service_healthy
+      postgres: *id002
+      jaeger: *id001
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8003/health')
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+    - app-logs:/var/log/lr9
+  orders:
+    build:
+      context: ./order_service
+      additional_contexts:
+        proto: ./proto
+        shared: ./shared
+    container_name: orders
+    networks:
+    - backend
+    environment:
+      PORT: '8004'
+      KAFKA_BOOTSTRAP: kafka:9092
+      PAYMENT_GRPC_ADDR: payment:50051
+      TZ: Asia/Tomsk
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      APP_LOG_DIR: /var/log/lr9
+    depends_on:
+      consul:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      payment: *id002
+      notification: *id002
+      jaeger: *id001
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8004/health')
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+    - app-logs:/var/log/lr9
+  analytics:
+    build:
+      context: ./analytics_service
+      additional_contexts:
+        shared: ./shared
+    container_name: analytics
+    networks:
+    - backend
+    environment:
+      PORT: '8005'
+      KAFKA_BOOTSTRAP: kafka:9092
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      APP_LOG_DIR: /var/log/lr9
+    depends_on:
+      consul:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      jaeger: *id001
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8005/health')
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+    - app-logs:/var/log/lr9
+  payment:
+    build:
+      context: ./payment_service
+      additional_contexts:
+        proto: ./proto
+        shared: ./shared
+    container_name: payment
+    networks:
+    - backend
+    init: true
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      GRPC_PORT: '50051'
+      PORT: '8006'
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      APP_LOG_DIR: /var/log/lr9
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      consul: *id002
+      jaeger: *id001
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen("http://localhost:8006/health", timeout=2)
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    volumes:
+    - app-logs:/var/log/lr9
+  notification:
+    build:
+      context: ./notification_service
+      additional_contexts:
+        shared: ./shared
+    container_name: notification
+    networks:
+    - backend
+    init: true
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      PORT: '8007'
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      APP_LOG_DIR: /var/log/lr9
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      consul: *id002
+      jaeger: *id001
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen("http://localhost:8007/health", timeout=2)
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    volumes:
+    - app-logs:/var/log/lr9
+  graphql:
+    build: ./graphql_gateway
+    container_name: graphql
+    networks:
+    - backend
+    environment:
+      APP_ENV: dev
+    depends_on:
+      orders:
+        condition: service_healthy
+      catalog-1:
+        condition: service_healthy
+      catalog-2:
+        condition: service_healthy
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:4000/graphql')
+      interval: 5s
+      timeout: 3s
+      retries: 5
+  swagger-ui:
+    image: swaggerapi/swagger-ui:v5.17.14
+    container_name: swagger-ui
+    networks:
+    - backend
+    environment:
+      SWAGGER_JSON: /spec/openapi.yaml
+      BASE_URL: /api-docs
+    volumes:
+    - ./docs/openapi.yaml:/spec/openapi.yaml:ro
+  nginx:
+    image: nginx:1.28-alpine
+    container_name: nginx
+    networks:
+    - backend
+    volumes:
+    - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      auth:
+        condition: service_healthy
+      catalog-1:
+        condition: service_healthy
+      catalog-2:
+        condition: service_healthy
+      orders:
+        condition: service_healthy
+      analytics:
+        condition: service_healthy
+      graphql:
+        condition: service_healthy
+      swagger-ui:
+        condition: service_started
+    healthcheck:
+      test:
+      - CMD
+      - wget
+      - -q
+      - -O
+      - /dev/null
+      - http://127.0.0.1/gateway/health
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  loki:
+    image: grafana/loki:3.5.8
+    command:
+    - -config.file=/etc/loki/loki.yml
+    volumes:
+    - ./infra/loki.yml:/etc/loki/loki.yml:ro
+    - loki-data:/loki
+    ports:
+    - 127.0.0.1:3100:3100
+    networks:
+    - backend
+  promtail:
+    image: grafana/promtail:3.5.8
+    command:
+    - -config.file=/etc/promtail/promtail.yml
+    depends_on:
+      loki: *id001
+    volumes:
+    - ./infra/promtail.yml:/etc/promtail/promtail.yml:ro
+    - app-logs:/var/log/lr8:ro
+    - promtail-state:/var/lib/promtail
+    networks:
+    - backend
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: 'true'
+    ports:
+    - 127.0.0.1:16686:16686
+    - 127.0.0.1:4318:4318
+    networks:
+    - backend
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    volumes:
+    - ./infra/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    - prometheus-data:/prometheus
+    ports:
+    - 127.0.0.1:9090:9090
+    networks:
+    - backend
+  grafana:
+    image: grafana/grafana:11.6.1
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
+    depends_on:
+      prometheus: *id001
+      loki: *id001
+      jaeger: *id001
+    volumes:
+    - grafana-data:/var/lib/grafana
+    - ./infra/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+    - ./infra/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+    - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+    - 127.0.0.1:3000:3000
+    networks:
+    - backend
+  postgres:
+    image: postgres:16-alpine
+    networks:
+    - backend
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+    - catalog-data:/var/lib/postgresql/data
+    - ./infra/catalog.sql:/docker-entrypoint-initdb.d/10-catalog.sql:ro
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  gateway:
+    build:
+      context: ./gateway_service
+      additional_contexts:
+        shared: ./shared
+    networks:
+    - backend
+    ports:
+    - 127.0.0.1:8080:8080
+    environment:
+      PORT: '8080'
+      AUTH_SECRET: ${AUTH_SECRET}
+      LOGIN_LIMIT: ${LOGIN_LIMIT}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      APP_LOG_DIR: /var/log/lr9
+    depends_on:
+      nginx: *id002
+      consul: *id002
+      jaeger: *id001
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen("http://localhost:8080/health", timeout=2)
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    volumes:
+    - app-logs:/var/log/lr9
+  k6:
+    image: grafana/k6:0.57.0
+    profiles:
+    - load
+    networks:
+    - backend
+    volumes:
+    - ./load:/scripts:ro
+    - ./out:/out
+    user: ${K6_UID:-0}:${K6_GID:-0}
+    environment:
+      BASE_URL: http://gateway:8080
+    depends_on:
+      gateway: *id002
+networks:
+  backend: null
+volumes:
+  rabbitmq-data: null
+  app-logs: null
+  loki-data: null
+  promtail-state: null
+  prometheus-data: null
+  grafana-data: null
+  catalog-data: {}

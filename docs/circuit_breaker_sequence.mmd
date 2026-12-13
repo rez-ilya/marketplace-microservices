@@ -1,0 +1,25 @@
+sequenceDiagram
+    participant C as Клиент
+    participant N as nginx :8080
+    participant O as Orders
+    participant CB as Circuit Breaker (pybreaker)
+    participant P as Payment (gRPC :50051)
+    C->>N: GET /api/orders/check-payment/1?simulate_failure=...
+    N->>O: GET /orders/check-payment/1
+    O->>CB: payment_breaker.call(grpc_check_payment, ...)
+    alt CLOSED или HALF-OPEN
+        CB->>P: CheckPaymentStatus(order_id, amount, simulate_failure), таймаут 3 с
+        alt Payment ответил
+            P-->>CB: PaymentResponse (SUCCESS или FAILED)
+            CB-->>O: результат, счётчик ошибок = 0
+            O-->>N: 200 {status: SUCCESS, fallback: false}
+        else UNAVAILABLE или DEADLINE_EXCEEDED
+            P--xCB: grpc.RpcError
+            CB-->>O: ошибка, счётчик + 1 (на 3-й — OPEN)
+            O-->>N: 200 fallback {status: PROCESSING}
+        end
+    else OPEN
+        CB-->>O: CircuitBreakerError, Payment не вызывается
+        O-->>N: 200 fallback {status: PROCESSING}
+    end
+    N-->>C: JSON-ответ

@@ -1,0 +1,10 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+httpx>=0.27
+grpcio>=1.66
+grpcio-tools>=1.66
+pybreaker>=1.2
+aiokafka>=0.11
+
+aio-pika==9.5.5

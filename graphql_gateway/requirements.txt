@@ -1,0 +1,4 @@
+ariadne>=0.23
+aiodataloader>=0.4
+uvicorn[standard]>=0.29
+httpx>=0.27

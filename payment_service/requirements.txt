@@ -1,0 +1,7 @@
+aio-pika>=9.4
+grpcio>=1.66
+grpcio-tools>=1.66
+
+fastapi==0.115.12
+uvicorn==0.34.3
+httpx==0.28.1
