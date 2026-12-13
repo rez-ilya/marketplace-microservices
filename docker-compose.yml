@@ -406,7 +406,7 @@ services:
       loki: *id001
     volumes:
     - ./infra/promtail.yml:/etc/promtail/promtail.yml:ro
-    - app-logs:/var/log/lr8:ro
+    - app-logs:/var/log/lr9:ro
     - promtail-state:/var/lib/promtail
     networks:
     - backend
